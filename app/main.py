@@ -6,6 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import engine, get_db
+from app.routers import workspaces
 
 
 @asynccontextmanager
@@ -23,3 +24,5 @@ DB = Annotated[AsyncSession, Depends(get_db)]
 async def health(db: DB):
     await db.execute(text("SELECT 1"))
     return {"status": "ok", "database": "up"}
+
+app.include_router(workspaces.router)

@@ -1,0 +1,60 @@
+import re
+
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
+
+PERSONAL_DOMAINS = {"gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "icloud.com", "proton.me"}
+
+
+def password_problems(password: str, *, name: str, email: str) -> list[str]:
+    problems = []
+    if len(password) < 12:
+        problems.append("at least 12 characters")
+    if not (re.search(r"[a-z]", password) and re.search(r"[A-Z]", password)):
+        problems.append("upper and lower case letters")
+    if not re.search(r"\d", password):
+        problems.append("a number")
+    if not re.search(r"[^A-Za-z0-9]", password):
+        problems.append("a symbol")
+    pw = password.lower()
+    personal = [p for p in name.lower().split() if len(p) >= 3] + [email.split("@")[0]]
+    if any(p in pw for p in personal):
+        problems.append("no part of your name or email")
+    return problems
+
+
+class WorkspaceCreate(BaseModel):
+    full_name: str = Field(min_length=2, max_length=100)
+    email: EmailStr
+    workspace_name: str = Field(min_length=2, max_length=120)
+    password: str = Field(max_length=128)
+    accept_terms: bool
+
+    @field_validator("email")
+    @classmethod
+    def work_email_only(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v.split("@")[1] in PERSONAL_DOMAINS:
+            raise ValueError("use your work email; personal domains are not allowed")
+        return v
+
+    @model_validator(mode="after")
+    def check_terms_and_password(self):
+        if not self.accept_terms:
+            raise ValueError("you must accept the Terms of Service")
+        problems = password_problems(self.password, name=self.full_name, email=self.email)
+        if problems:
+            raise ValueError("password needs: " + ", ".join(problems))
+        return self
+
+    @property
+    def email_domain(self) -> str:
+        return self.email.split("@")[1]
+
+
+class WorkspaceOut(BaseModel):
+    company_id: int
+    company_name: str
+    email_domain: str
+    admin_id: int
+    admin_email: str
+    admin_status: str
