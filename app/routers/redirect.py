@@ -78,4 +78,4 @@ async def follow(code: str, request: Request, db: DB):
             await db.rollback()
 
     # 302, never 301: browsers cache a 301 forever, so edits and clicks would be lost.
-    return RedirectResponse(row.destination, status_code=302, headers={"Cache-Control": "private, max-age=90"})
+    return RedirectResponse(row.destination, status_code=302, headers={"Cache-Control": "no-store"})

@@ -19,7 +19,7 @@ async def test_redirect_follows_the_latest_destination(client, outbox):
     r = await client.get(f"/{code}")                               # httpx doesn't follow redirects by default
     assert r.status_code == 302
     assert r.headers["location"] == "https://open.spotify.com/playlist/one"
-    assert r.headers["cache-control"] == "private, max-age=90"
+    assert r.headers["cache-control"] == "no-store"
 
     r = await client.patch(f"/links/{link['id']}", headers=t["meena_h"],
                            json={"destination": "https://open.spotify.com/playlist/two"})
