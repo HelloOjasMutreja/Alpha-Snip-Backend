@@ -29,6 +29,7 @@ async def test_share_needs_an_active_viewer_and_ends_on_its_end_date(client, out
 
     # Move the end date into the past (as if 30 days went by): the link is gone for her.
     async with engine.begin() as conn:
+        await conn.execute(text("SELECT set_config('app.system', 'on', true)"))
         await conn.execute(text("UPDATE link_shares SET expires_at = now() - interval '1 minute' "
                                 "WHERE link_id = :l AND user_id = :u"), {"l": link["id"], "u": tara_id})
     assert (await client.get(f"/links/{link['id']}", headers=tara_h)).status_code == 404

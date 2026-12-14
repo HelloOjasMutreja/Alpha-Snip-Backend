@@ -33,6 +33,7 @@ async def remove_test_data():
     yield  # all tests run here
     test_companies = "(SELECT id FROM companies WHERE email_domain LIKE '%.snip-test.com')"
     async with engine.begin() as conn:
+        await conn.execute(text("SELECT set_config('app.system', 'on', true)"))  # bypass row-level security
         # Children first: links and workspaces point at users and companies with RESTRICT.
         for table in ("clicks", "link_shares", "links", "workspace_members", "workspaces"):
             await conn.execute(text(f"DELETE FROM {table} WHERE company_id IN {test_companies}"))

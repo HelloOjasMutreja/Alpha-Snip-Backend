@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import select
 
 from app.config import settings
-from app.db import DB
+from app.db import DB, use_identity
 from app.models import Click, Link
 from app.schemas import ALIAS_RE
 
@@ -55,6 +55,8 @@ async def follow(code: str, request: Request, db: DB):
     if not ALIAS_RE.match(code):
         return page(404, "Link not found", "This short link doesn't exist. Check the spelling.")
 
+    # Public and logged-out: a trusted server path, allowed to look up any company's link.
+    await use_identity(db, system=True)
     row = (await db.execute(
         select(Link.id, Link.company_id, Link.destination, Link.deleted_at).where(Link.code == code)
     )).first()  # uses the unique index on links.code

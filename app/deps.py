@@ -7,7 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import joinedload
 
-from app.db import DB
+from app.db import DB, use_identity
 from app.errors import AppError
 from app.models import User, UserSession
 from app.security import decode_access_token
@@ -44,6 +44,8 @@ async def get_current_session(
         raise AppError(401, "ACCOUNT_DISABLED", "Your account has been disabled. Contact your admin.")
 
     session.user = user  # attach it so the routes can use it
+    # Tell Postgres who is asking: row-level security filters every query from here on.
+    await use_identity(db, company_id=user.company_id, user_id=user.id, role=user.role.name)
     return session
 
 
