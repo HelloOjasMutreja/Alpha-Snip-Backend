@@ -5,7 +5,7 @@ from sqlalchemy import text
 
 from app.db import DB, engine
 from app.errors import register_error_handlers
-from app.routers import admin, auth, invites, links, redirect, workspaces
+from app.routers import admin, auth, invites, links, redirect, shares, workspaces
 
 
 @asynccontextmanager
@@ -29,4 +29,5 @@ app.include_router(admin.router)
 app.include_router(invites.router)
 app.include_router(workspaces.router)
 app.include_router(links.router)
+app.include_router(shares.router)
 app.include_router(redirect.router)  # last: /{code} catches anything not matched above

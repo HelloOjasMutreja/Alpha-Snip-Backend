@@ -253,3 +253,24 @@ class LinkOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None
+
+
+# ---- sharing one link with a Viewer ----
+
+class ShareIn(BaseModel):
+    user_id: int
+    expires_at: datetime | None = None   # default: 30 days from now
+
+
+class ShareOut(BaseModel):
+    user_id: int
+    full_name: str
+    email: str
+    shared_by: str | None
+    expires_at: datetime
+
+
+class SharedLinkOut(BaseModel):
+    link: LinkOut
+    shared_by: str | None
+    expires_at: datetime
