@@ -41,3 +41,34 @@ async def admin_with_member(client, outbox, *, role: str = "member", name: str =
     })
     assert r.status_code == 201, r.text
     return headers, admin, r.json()
+
+
+async def join(client, outbox, admin_headers, admin, *, role: str, name: str, local: str):
+    """Admin invites someone, they accept. Returns (their headers, their user id)."""
+    r = await client.post("/admin/users", headers=admin_headers, json={
+        "email": f"{local}@{admin['email_domain']}", "full_name": name, "role": role,
+    })
+    assert r.status_code == 201, r.text
+    user_id = r.json()["id"]
+    r = await client.post(f"/invites/{last_invite_token(outbox)}/accept", json={"password": PASSWORD})
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}, user_id
+
+
+async def team(client, outbox):
+    """A company with a coordinator, two members and a viewer, and a workspace holding all but the viewer."""
+    admin = (await signup(client)).json()
+    admin_h = await sign_in(client, outbox, admin["admin_email"])
+    coord_h, coord_id = await join(client, outbox, admin_h, admin, role="coordinator", name="Vikram Shah", local="vikram")
+    meena_h, meena_id = await join(client, outbox, admin_h, admin, role="member", name="Meena Iyer", local="meena")
+    kabir_h, kabir_id = await join(client, outbox, admin_h, admin, role="member", name="Kabir Das", local="kabir")
+    viewer_h, viewer_id = await join(client, outbox, admin_h, admin, role="viewer", name="Ravi Kumar", local="ravi")
+    r = await client.post("/workspaces", headers=coord_h, json={
+        "name": "Diwali campaign", "member_ids": [meena_id, kabir_id],
+    })
+    assert r.status_code == 201, r.text
+    return {
+        "admin": admin, "admin_h": admin_h, "coord_h": coord_h, "coord_id": coord_id,
+        "meena_h": meena_h, "meena_id": meena_id, "kabir_h": kabir_h, "kabir_id": kabir_id,
+        "viewer_h": viewer_h, "viewer_id": viewer_id, "workspace_id": r.json()["id"],
+    }

@@ -2,8 +2,9 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, MetaData, String, Text, func, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import (BigInteger, Boolean, DateTime, ForeignKey, MetaData, String, Text, UniqueConstraint,
+                        func, text)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 NAMING = {
@@ -131,3 +132,78 @@ class AuditLog(CreatedAt, Base):
     )
     action: Mapped[str] = mapped_column(String(50))
     details: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+
+
+# ---- workspaces and links ----
+
+class Workspace(CreatedAt, Base):
+    __tablename__ = "workspaces"
+    __table_args__ = (UniqueConstraint("company_id", "name"),)  # names are unique inside a company
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    company_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("companies.id", ondelete="RESTRICT"), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    description: Mapped[str] = mapped_column(Text, server_default="")
+    archived_at: Mapped[datetime | None]
+    created_by_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class WorkspaceMember(Base):
+    """Option A access: a member of a workspace sees every link in it."""
+    __tablename__ = "workspace_members"
+
+    workspace_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    company_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("companies.id", ondelete="RESTRICT"))
+    added_by_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    added_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Link(CreatedAt, Base):
+    __tablename__ = "links"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    company_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("companies.id", ondelete="RESTRICT"), index=True)
+    workspace_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("workspaces.id", ondelete="RESTRICT"), index=True
+    )
+    owner_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="RESTRICT"))
+    code: Mapped[str] = mapped_column(String(40), unique=True)  # global across all companies
+    destination: Mapped[str] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(String(200), server_default="")
+    tags: Mapped[list[str]] = mapped_column(ARRAY(String(40)), server_default=text("'{}'"))
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+    deleted_at: Mapped[datetime | None]  # set = in Trash
+
+    workspace: Mapped[Workspace] = relationship(lazy="joined")
+    owner: Mapped[User] = relationship(lazy="joined", foreign_keys=[owner_id])
+
+
+class LinkShare(CreatedAt, Base):
+    """Option B access: one link shared with one Viewer until expires_at."""
+    __tablename__ = "link_shares"
+
+    link_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("links.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    company_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("companies.id", ondelete="RESTRICT"))
+    shared_by_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    expires_at: Mapped[datetime]
+
+
+class Click(Base):
+    __tablename__ = "clicks"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    link_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("links.id", ondelete="CASCADE"), index=True)
+    company_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("companies.id", ondelete="RESTRICT"))
+    at: Mapped[datetime] = mapped_column(server_default=func.now())
+    referrer: Mapped[str | None] = mapped_column(Text)
+    device: Mapped[str] = mapped_column(String(20))
+    ip_hash: Mapped[str] = mapped_column(String(64))  # never the raw address
+    is_bot: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))

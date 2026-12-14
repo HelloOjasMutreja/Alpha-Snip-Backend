@@ -31,8 +31,11 @@ async def client():
 @pytest.fixture(scope="session", autouse=True)
 async def remove_test_data():
     yield  # all tests run here
+    test_companies = "(SELECT id FROM companies WHERE email_domain LIKE '%.snip-test.com')"
     async with engine.begin() as conn:
-        await conn.execute(text("DELETE FROM users WHERE company_id IN "
-                                "(SELECT id FROM companies WHERE email_domain LIKE '%.snip-test.com')"))
+        # Children first: links and workspaces point at users and companies with RESTRICT.
+        for table in ("clicks", "link_shares", "links", "workspace_members", "workspaces"):
+            await conn.execute(text(f"DELETE FROM {table} WHERE company_id IN {test_companies}"))
+        await conn.execute(text(f"DELETE FROM users WHERE company_id IN {test_companies}"))
         await conn.execute(text("DELETE FROM companies WHERE email_domain LIKE '%.snip-test.com'"))
     await engine.dispose()

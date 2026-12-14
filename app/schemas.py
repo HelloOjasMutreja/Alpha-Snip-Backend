@@ -1,5 +1,6 @@
 import re
 import uuid
+from urllib.parse import urlparse
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 from datetime import datetime
 from typing import Literal
@@ -141,3 +142,114 @@ class InviteInfo(BaseModel):
 
 class AcceptIn(BaseModel):
     password: str = Field(max_length=128)
+
+
+# ---- workspaces, people, links ----
+
+class PersonOut(BaseModel):
+    id: int
+    full_name: str
+    email: str
+    role: str
+    status: str  # active / invited / disabled
+
+
+class WorkspaceIn(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+    description: str = Field(default="", max_length=500)
+    member_ids: list[int] = Field(default_factory=list, max_length=200)
+
+
+class WorkspaceOut(BaseModel):
+    id: int
+    name: str
+    description: str
+    archived_at: datetime | None
+    link_count: int
+    member_count: int
+    my_role: str          # your company role, shown as a badge
+    created_at: datetime
+
+
+class MemberIn(BaseModel):
+    user_id: int
+
+
+ALIAS_RE = re.compile(r"^[A-Za-z0-9-]{1,40}$")
+RESERVED_ALIASES = {
+    "admin", "api", "app", "auth", "login", "logout", "signup", "invite", "invites", "links", "workspaces",
+    "people", "health", "docs", "redoc", "openapi", "static", "assets", "home", "settings", "help", "about",
+    "me", "trash", "www", "mail", "support", "shared",
+}
+
+
+def check_destination(v: str) -> str:
+    v = v.strip()
+    parts = urlparse(v)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError("enter a full web address starting with http:// or https://")
+    return v
+
+
+class LinkIn(BaseModel):
+    workspace_id: int
+    destination: str = Field(max_length=2048)
+    alias: str | None = Field(default=None, max_length=40)
+    title: str = Field(default="", max_length=200)
+    tags: list[str] = Field(default_factory=list, max_length=10)
+
+    @field_validator("destination")
+    @classmethod
+    def check_dest(cls, v: str) -> str:
+        return check_destination(v)
+
+    @field_validator("alias")
+    @classmethod
+    def check_alias(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        v = v.strip()
+        if not ALIAS_RE.match(v):
+            raise ValueError("use letters, numbers and hyphens only")
+        if v.lower() in RESERVED_ALIASES:
+            raise ValueError(f"'{v}' is reserved; pick another")
+        return v
+
+    @field_validator("tags")
+    @classmethod
+    def clean_tags(cls, v: list[str]) -> list[str]:
+        return sorted({t.strip().lower()[:40] for t in v if t.strip()})
+
+
+class LinkPatch(BaseModel):
+    destination: str | None = Field(default=None, max_length=2048)
+    title: str | None = Field(default=None, max_length=200)
+    tags: list[str] | None = Field(default=None, max_length=10)
+
+    @field_validator("destination")
+    @classmethod
+    def check_dest(cls, v: str | None) -> str | None:
+        return None if v is None else check_destination(v)
+
+    @field_validator("tags")
+    @classmethod
+    def clean_tags(cls, v: list[str] | None) -> list[str] | None:
+        return None if v is None else sorted({t.strip().lower()[:40] for t in v if t.strip()})
+
+
+class LinkOut(BaseModel):
+    id: int
+    code: str
+    short_url: str
+    destination: str
+    title: str
+    tags: list[str]
+    workspace_id: int
+    workspace_name: str
+    owner_id: int
+    owner_name: str
+    clicks: int
+    can_edit: bool
+    created_at: datetime
+    updated_at: datetime
+    deleted_at: datetime | None
