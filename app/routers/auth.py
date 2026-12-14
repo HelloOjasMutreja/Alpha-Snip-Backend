@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, status
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 
 from app.config import settings
@@ -10,10 +11,11 @@ from app.db import DB
 from app.deps import CurrentSession, CurrentUser
 from app.errors import AppError
 from app.mailer import send_email
-from app.models import LoginOtp, User, UserSession
-from app.schemas import ChallengeIn, LoginChallengeOut, LoginIn, MeOut, TokenOut, VerifyIn
-from app.security import (create_access_token, create_challenge, hash_otp, new_jti, new_otp,
-                          otp_matches, read_challenge, verify_password_or_dummy)
+from app.models import Company, LoginOtp, Role, User, UserSession
+from app.schemas import (ChallengeIn, LoginChallengeOut, LoginIn, MeOut, SignupIn, SignupOut,
+                         TokenOut, VerifyIn)
+from app.security import (create_access_token, create_challenge, hash_otp, hash_password, new_jti,
+                          new_otp, otp_matches, read_challenge, verify_password_or_dummy)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -47,7 +49,7 @@ async def send_login_code(db: DB, user: User, *, enforce_cooldown: bool) -> Logi
     await db.execute(stmt)
 
     await send_email(   # before commit: if this fails, the new code is never saved
-        user.personal_email,
+        user.email,
         "Your Snip sign-in code",
         f"Your Snip sign-in code is {code}.\n\nIt expires in {settings.otp_minutes} minutes.\n"
         "If you didn't just try to sign in, someone knows your password: change it.",
@@ -59,7 +61,7 @@ async def send_login_code(db: DB, user: User, *, enforce_cooldown: bool) -> Logi
 
     return LoginChallengeOut(
         challenge=create_challenge(user.id),
-        sent_to=mask_email(user.personal_email),
+        sent_to=mask_email(user.email),
         expires_in=settings.otp_minutes * 60,
         resend_in=settings.otp_resend_seconds,
     )
@@ -79,7 +81,7 @@ async def start_session(db: DB, user: User) -> TokenOut:
 
 @router.post("/login", response_model=LoginChallengeOut)
 async def login(body: LoginIn, db: DB):
-    user = await db.scalar(select(User).where(func.lower(User.company_email) == body.email.lower()))
+    user = await db.scalar(select(User).where(func.lower(User.email) == body.email.lower()))
     ok = await verify_password_or_dummy(body.password, user.password_hash if user else None)
     if not user or not ok:
         raise BAD_LOGIN
@@ -114,13 +116,13 @@ async def verify_login_code(body: VerifyIn, db: DB):
 
     if not otp_matches(user_id, body.code, otp.code_hash):
         otp.attempts += 1
-        left = settings.otp_max_attempts - otp.attempts
-        if left <= 0:
+        if otp.attempts > settings.otp_max_attempts:      # AC2: the 6th wrong code kills it
             await db.delete(otp)
             await db.commit()
-            raise AppError(429, "OTP_LOCKED", "Too many wrong codes. Sign in again.")
+            raise AppError(429, "OTP_LOCKED", "Too many wrong codes. Sign in again to get a new one.")
         await db.commit()
-        raise AppError(400, "OTP_INVALID", f"That code isn't right. {left} attempt{'s' if left != 1 else ''} left.")
+        left = settings.otp_max_attempts - otp.attempts + 1
+        raise AppError(400, "OTP_INVALID", f"That code isn't right. {left} {'try' if left == 1 else 'tries'} left.")
 
     await db.delete(otp)  # a code works once
     user = await db.scalar(select(User).options(joinedload(User.company)).where(User.id == user_id))
@@ -131,16 +133,36 @@ async def verify_login_code(body: VerifyIn, db: DB):
 
 @router.get("/me", response_model=MeOut)
 async def me(user: CurrentUser):
-    return MeOut(
-        id=user.id, username=user.username, full_name=user.full_name,
-        company_email=user.company_email, personal_email=user.personal_email,
-        role=user.role.name, status=user.status,
-        workspace=user.company.name, tenant_id=user.company.tenant_id,
-        last_login_at=user.last_login_at,
-    )
+    return MeOut(id=user.id, full_name=user.full_name, email=user.email, role=user.role.name,
+                 status=user.status, workspace=user.company.name, tenant_id=user.company.tenant_id,
+                 last_login_at=user.last_login_at)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(session: CurrentSession, db: DB):
     session.revoked_at = datetime.now(timezone.utc)
     await db.commit()
+
+
+@router.post("/signup", status_code=status.HTTP_201_CREATED, response_model=SignupOut)
+async def signup(body: SignupIn, db: DB):
+    # FRT1 / AC1: one company per domain, and a generic message pointing to the admin.
+    if await db.scalar(select(Company.id).where(Company.email_domain == body.email_domain)):
+        raise AppError(409, "DOMAIN_TAKEN", "Your company is already on Snip. Ask your admin to send you an invite.")
+
+    admin_role = await db.scalar(select(Role).where(Role.name == "admin"))
+    company = Company(name=body.company_name.strip(), email_domain=body.email_domain)
+    admin = User(
+        company=company, role=admin_role, full_name=body.full_name.strip(), email=body.email,
+        password_hash=await hash_password(body.password), activated_at=datetime.now(timezone.utc),
+    )
+    db.add_all([company, admin])
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise AppError(409, "SIGNUP_CONFLICT", "That company name or email is already in use.")
+    await db.refresh(company)
+    await db.refresh(admin)
+    return SignupOut(tenant_id=company.tenant_id, company_name=company.name, email_domain=company.email_domain,
+                     admin_id=admin.id, admin_email=admin.email, admin_status=admin.status)

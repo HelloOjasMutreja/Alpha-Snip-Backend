@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, MetaData, String, Text, UniqueConstraint, func, text
+from sqlalchemy import BigInteger, DateTime, ForeignKey, MetaData, String, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -52,9 +52,7 @@ class User(CreatedAt, Base):
     )
     role_id: Mapped[int] = mapped_column(ForeignKey("roles.id", ondelete="RESTRICT"))
     full_name: Mapped[str] = mapped_column(String(100))
-    username: Mapped[str] = mapped_column(String(50), unique=True)
-    personal_email: Mapped[str] = mapped_column(String(254), unique=True)  # codes and links go here
-    company_email: Mapped[str | None] = mapped_column(String(254), unique=True)  # set on activation
+    email: Mapped[str] = mapped_column(String(254), unique=True)  # on the company's domain
     password_hash: Mapped[str | None] = mapped_column(String(255))  # set on activation
 
     invited_by_id: Mapped[int | None] = mapped_column(
@@ -93,15 +91,18 @@ class LoginOtp(CreatedAt, Base):
     expires_at: Mapped[datetime]
 
 
-class MagicLink(CreatedAt, Base):
-    __tablename__ = "magic_links"
-    __table_args__ = (UniqueConstraint("user_id", "purpose"),)  # one live link per purpose
+class Invite(CreatedAt, Base):
+    """One row per invite email sent. The newest row for a user is the only live one (FRI3)."""
+    __tablename__ = "invites"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"))
-    purpose: Mapped[str] = mapped_column(String(10))  # "invite" or "reset"
-    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)  # FRI2: only the hash is stored
     expires_at: Mapped[datetime]
+    used_at: Mapped[datetime | None]
+    revoked_at: Mapped[datetime | None]
+    sent_by_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    note: Mapped[str | None] = mapped_column(Text)
 
 
 class UserSession(CreatedAt, Base):

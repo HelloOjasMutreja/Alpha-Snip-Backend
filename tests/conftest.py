@@ -1,0 +1,36 @@
+import httpx
+import pytest
+from sqlalchemy import text
+
+import app.routers.auth as auth_routes
+from app.db import engine
+from app.main import app
+
+
+@pytest.fixture
+def outbox(monkeypatch):
+    """Swap the real mailer for a list, so tests can read the codes."""
+    sent = []
+
+    async def fake_send_email(to, subject, text, html=None):
+        sent.append({"to": to, "subject": subject, "text": text})
+
+    monkeypatch.setattr(auth_routes, "send_email", fake_send_email)
+    return sent
+
+
+@pytest.fixture
+async def client():
+    # Calls the app in-process: no server, no network.
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+        yield c
+
+
+@pytest.fixture(scope="session", autouse=True)
+async def remove_test_data():
+    yield  # all tests run here
+    async with engine.begin() as conn:
+        await conn.execute(text("DELETE FROM users WHERE company_id IN "
+                                "(SELECT id FROM companies WHERE email_domain LIKE '%.snip-test.com')"))
+        await conn.execute(text("DELETE FROM companies WHERE email_domain LIKE '%.snip-test.com'"))
+    await engine.dispose()

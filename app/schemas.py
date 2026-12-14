@@ -2,6 +2,7 @@ import re
 import uuid
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 from datetime import datetime
+from typing import Literal
 
 PERSONAL_DOMAINS = {"gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "icloud.com", "proton.me"}
 
@@ -23,18 +24,12 @@ def password_problems(password: str, *, name: str, email: str) -> list[str]:
     return problems
 
 
-class WorkspaceCreate(BaseModel):
+class SignupIn(BaseModel):
     full_name: str = Field(min_length=2, max_length=100)
-    username: str = Field(min_length=3, max_length=50, pattern=r"^[A-Za-z0-9._-]+$")
     email: EmailStr
-    workspace_name: str = Field(min_length=2, max_length=120)
+    company_name: str = Field(min_length=2, max_length=120)
     password: str = Field(max_length=128)
     accept_terms: bool
-
-    @field_validator("username")
-    @classmethod
-    def lower_username(cls, v: str) -> str:
-        return v.lower()
 
     @field_validator("email")
     @classmethod
@@ -58,12 +53,11 @@ class WorkspaceCreate(BaseModel):
         return self.email.split("@")[1]
 
 
-class WorkspaceOut(BaseModel):
+class SignupOut(BaseModel):
     tenant_id: uuid.UUID
     company_name: str
     email_domain: str
     admin_id: int
-    admin_username: str
     admin_email: str
     admin_status: str
 
@@ -78,18 +72,34 @@ class TokenOut(BaseModel):
     token_type: str = "bearer"
     expires_in: int  # seconds
 
+RoleName = Literal["admin", "coordinator", "member", "viewer"]
+
 
 class MeOut(BaseModel):
     id: int
-    username: str
     full_name: str
-    company_email: str | None
-    personal_email: str
+    email: str
     role: str
     status: str
-    workspace: str
+    workspace: str          # company name
     tenant_id: uuid.UUID
     last_login_at: datetime | None
+
+
+class UserRow(BaseModel):
+    id: int
+    full_name: str
+    email: str
+    role: str
+    status: str             # active / invite_sent / invite_expired / invite_revoked / disabled
+    last_login_at: datetime | None
+    created_at: datetime
+
+
+class UserPatch(BaseModel):
+    status: Literal["active", "disabled"] | None = None
+    role: RoleName | None = None
+    reason: str | None = Field(default=None, max_length=500)
 
 class LoginChallengeOut(BaseModel):
     challenge: str

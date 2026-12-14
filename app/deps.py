@@ -53,3 +53,14 @@ async def get_current_user(session: Annotated[UserSession, Depends(get_current_s
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 CurrentSession = Annotated[UserSession, Depends(get_current_session)]
+
+def require_role(*roles: str):
+    """A dependency *factory*: require_role("admin") builds a new dependency function."""
+    async def check(user: CurrentUser) -> User:
+        if user.role.name not in roles:
+            raise AppError(403, "FORBIDDEN", "You don't have permission to do that.")
+        return user
+    return Depends(check)
+
+
+AdminUser = Annotated[User, require_role("admin")]

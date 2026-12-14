@@ -56,7 +56,7 @@ def decode_access_token(token: str) -> dict:
         raise jwt.InvalidTokenError("not an access token")
     return claims
 
-CHALLENGE_MINUTES = 10
+CHALLENGE_MINUTES = 15
 
 
 def new_otp() -> str:
