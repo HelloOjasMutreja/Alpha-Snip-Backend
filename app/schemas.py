@@ -1,6 +1,7 @@
 import re
 import uuid
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
+from datetime import datetime
 
 PERSONAL_DOMAINS = {"gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "icloud.com", "proton.me"}
 
@@ -65,3 +66,27 @@ class WorkspaceOut(BaseModel):
     admin_username: str
     admin_email: str
     admin_status: str
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+
+
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int  # seconds
+
+
+class MeOut(BaseModel):
+    id: int
+    username: str
+    full_name: str
+    company_email: str | None
+    personal_email: str
+    role: str
+    status: str
+    workspace: str
+    tenant_id: uuid.UUID
+    last_login_at: datetime | None

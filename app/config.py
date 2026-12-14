@@ -7,6 +7,8 @@ class Settings(BaseSettings):
     database_url: str
     jwt_secret: str
     access_token_minutes: int = 15
-
+    smtp_host: str = "localhost"
+    smtp_port: int = 1025
+    mail_from: str = "Snip <no-reply@snip.local>"
 
 settings = Settings()
