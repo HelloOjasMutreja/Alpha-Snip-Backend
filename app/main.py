@@ -5,7 +5,7 @@ from sqlalchemy import text
 
 from app.db import DB, engine
 from app.errors import register_error_handlers
-from app.routers import admin, auth, invites, links, redirect, shares, workspaces
+from app.routers import admin, auth, google, invites, links, redirect, shares, workspaces
 
 
 @asynccontextmanager
@@ -25,6 +25,7 @@ async def health(db: DB):
 
 
 app.include_router(auth.router)
+app.include_router(google.router)
 app.include_router(admin.router)
 app.include_router(invites.router)
 app.include_router(workspaces.router)
