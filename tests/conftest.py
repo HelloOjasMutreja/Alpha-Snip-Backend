@@ -3,6 +3,7 @@ import pytest
 from sqlalchemy import text
 
 import app.routers.auth as auth_routes
+import app.routers.invites as invite_routes
 from app.db import engine
 from app.main import app
 
@@ -16,6 +17,7 @@ def outbox(monkeypatch):
         sent.append({"to": to, "subject": subject, "text": text})
 
     monkeypatch.setattr(auth_routes, "send_email", fake_send_email)
+    monkeypatch.setattr(invite_routes, "send_email", fake_send_email)
     return sent
 
 

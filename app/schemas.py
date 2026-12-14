@@ -114,3 +114,30 @@ class ChallengeIn(BaseModel):
 
 class VerifyIn(ChallengeIn):
     code: str = Field(pattern=r"^\d{6}$")
+
+
+class InviteIn(BaseModel):
+    email: EmailStr
+    full_name: str = Field(min_length=2, max_length=100)
+    role: Literal["coordinator", "member", "viewer"]
+    expires_hours: Literal[24, 48, 168] = 48      # 24 h, 48 h or 7 days
+    note: str | None = Field(default=None, max_length=500)
+
+    @field_validator("email")
+    @classmethod
+    def lower_email(cls, v: str) -> str:
+        return v.strip().lower()
+
+
+class InviteInfo(BaseModel):
+    """What the set-password page shows before the person picks a password."""
+    email: str
+    full_name: str
+    company_name: str
+    role: str
+    invited_by: str | None
+    expires_at: datetime
+
+
+class AcceptIn(BaseModel):
+    password: str = Field(max_length=128)

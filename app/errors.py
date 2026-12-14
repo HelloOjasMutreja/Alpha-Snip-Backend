@@ -12,10 +12,11 @@ log = logging.getLogger("snip")
 class AppError(Exception):
     """Raise for errors we expect: raise AppError(409, "WORKSPACE_EXISTS", "...")"""
 
-    def __init__(self, status_code: int, code: str, message: str):
+    def __init__(self, status_code: int, code: str, message: str, fields: dict | None = None):
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.fields = fields  # optional per-field messages, same shape as validation errors
 
 
 def error_response(status_code: int, code: str, message: str, fields: dict | None = None):
@@ -29,7 +30,7 @@ def register_error_handlers(app: FastAPI) -> None:
     # 1. Errors we raise on purpose.
     @app.exception_handler(AppError)
     async def app_error(request: Request, exc: AppError):
-        return error_response(exc.status_code, exc.code, exc.message)
+        return error_response(exc.status_code, exc.code, exc.message, exc.fields)
 
     # 2. The body failed Pydantic validation.
     @app.exception_handler(RequestValidationError)

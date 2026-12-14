@@ -88,3 +88,15 @@ def read_challenge(token: str) -> int | None:
     if claims["typ"] != "login_challenge":
         return None
     return int(claims["sub"])
+
+
+# ---- link tokens (invites) ----
+def hash_link_token(token: str) -> str:
+    # The token is 256 random bits, so a plain SHA-256 is enough: there is nothing to guess.
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def new_link_token() -> tuple[str, str]:
+    """Returns (token for the email link, hash for the database)."""
+    token = secrets.token_urlsafe(32)
+    return token, hash_link_token(token)
