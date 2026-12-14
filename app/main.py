@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import engine, get_db
 from app.routers import workspaces
+from app.errors import register_error_handlers
 
 
 @asynccontextmanager
@@ -16,6 +17,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Snip API", lifespan=lifespan)
+register_error_handlers(app)
 
 DB = Annotated[AsyncSession, Depends(get_db)]
 

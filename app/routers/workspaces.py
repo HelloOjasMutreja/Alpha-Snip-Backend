@@ -6,6 +6,7 @@ from app.db import DB
 from app.models import Company, Role, User
 from app.schemas import WorkspaceCreate, WorkspaceOut
 from app.security import hash_password
+from app.errors import AppError
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 
@@ -29,8 +30,9 @@ async def create_workspace(body: WorkspaceCreate, db: DB):
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
+        raise AppError(
+            409,
+            "WORKSPACE_EXISTS",
             "A workspace already uses this name or email domain, or this email is registered.",
         )
 
