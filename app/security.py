@@ -5,6 +5,9 @@ import jwt
 from fastapi.concurrency import run_in_threadpool
 from pwdlib import PasswordHash
 
+import hashlib
+import hmac
+
 from app.config import settings
 
 _hasher = PasswordHash.recommended()  # argon2id with OWASP-level settings
@@ -41,11 +44,47 @@ def create_access_token(*, user_id: int, tenant_id: str, role: str, jti: str) ->
         "jti": jti,
         "iat": now,
         "exp": expires,       # PyJWT rejects the token after this automatically
+        "typ": "access",
     }
     return jwt.encode(payload, settings.jwt_secret, algorithm=ALGORITHM), expires
 
 
 def decode_access_token(token: str) -> dict:
-    # algorithms=[...] is required: never let the token choose its own algorithm.
-    return jwt.decode(token, settings.jwt_secret, algorithms=[ALGORITHM],
-                      options={"require": ["sub", "jti", "exp"]})
+    claims = jwt.decode(token, settings.jwt_secret, algorithms=[ALGORITHM],
+                        options={"require": ["sub", "jti", "exp", "typ"]})
+    if claims["typ"] != "access":
+        raise jwt.InvalidTokenError("not an access token")
+    return claims
+
+CHALLENGE_MINUTES = 10
+
+
+def new_otp() -> str:
+    return f"{secrets.randbelow(1_000_000):06d}"  # 000000–999999, from a secure random source
+
+
+def hash_otp(user_id: int, code: str) -> str:
+    msg = f"{user_id}:{code}".encode()
+    return hmac.new(settings.jwt_secret.encode(), msg, hashlib.sha256).hexdigest()  # 64 hex chars
+
+
+def otp_matches(user_id: int, code: str, stored_hash: str) -> bool:
+    return hmac.compare_digest(hash_otp(user_id, code), stored_hash)
+
+
+def create_challenge(user_id: int) -> str:
+    now = datetime.now(timezone.utc)
+    payload = {"sub": str(user_id), "typ": "login_challenge", "iat": now,
+               "exp": now + timedelta(minutes=CHALLENGE_MINUTES)}
+    return jwt.encode(payload, settings.jwt_secret, algorithm=ALGORITHM)
+
+
+def read_challenge(token: str) -> int | None:
+    try:
+        claims = jwt.decode(token, settings.jwt_secret, algorithms=[ALGORITHM],
+                            options={"require": ["sub", "exp", "typ"]})
+    except jwt.InvalidTokenError:
+        return None
+    if claims["typ"] != "login_challenge":
+        return None
+    return int(claims["sub"])

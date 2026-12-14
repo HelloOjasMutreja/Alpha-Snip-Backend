@@ -1,35 +1,72 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, status
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import joinedload
 
+from app.config import settings
 from app.db import DB
 from app.deps import CurrentSession, CurrentUser
 from app.errors import AppError
-from app.models import User, UserSession
-from app.schemas import LoginIn, MeOut, TokenOut
-from app.security import create_access_token, new_jti, verify_password_or_dummy
+from app.mailer import send_email
+from app.models import LoginOtp, User, UserSession
+from app.schemas import ChallengeIn, LoginChallengeOut, LoginIn, MeOut, TokenOut, VerifyIn
+from app.security import (create_access_token, create_challenge, hash_otp, new_jti, new_otp,
+                          otp_matches, read_challenge, verify_password_or_dummy)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 BAD_LOGIN = AppError(401, "INVALID_CREDENTIALS", "That email and password don't match.")
+BAD_CHALLENGE = AppError(401, "CHALLENGE_INVALID", "Your sign-in attempt expired. Enter your password again.")
+DISABLED = AppError(403, "ACCOUNT_DISABLED", "Your account has been disabled. Contact your admin.")
 
 
-@router.post("/login", response_model=TokenOut)
-async def login(body: LoginIn, db: DB):
-    user = await db.scalar(
-        select(User)
-        .options(joinedload(User.company))
-        .where(func.lower(User.company_email) == body.email.lower())
+def mask_email(email: str) -> str:
+    name, domain = email.split("@", 1)
+    return f"{name[0]}•••@{domain}"
+
+
+async def send_login_code(db: DB, user: User, *, enforce_cooldown: bool) -> LoginChallengeOut:
+    if enforce_cooldown:
+        last = await db.scalar(select(LoginOtp.created_at).where(LoginOtp.user_id == user.id))
+        if last and datetime.now(timezone.utc) - last < timedelta(seconds=settings.otp_resend_seconds):
+            raise AppError(429, "OTP_RESEND_TOO_SOON", "Wait a few seconds before asking for another code.")
+
+    code = new_otp()
+    stmt = pg_insert(LoginOtp).values(
+        user_id=user.id,
+        code_hash=hash_otp(user.id, code),
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=settings.otp_minutes),
     )
-    ok = await verify_password_or_dummy(body.password, user.password_hash if user else None)
-    if not user or not ok:
-        raise BAD_LOGIN
-    if user.disabled_at is not None:  # only revealed after a correct password
-        raise AppError(403, "ACCOUNT_DISABLED", "Your account has been disabled. Contact your admin.")
+    stmt = stmt.on_conflict_do_update(          # one live code per user: replace the old one
+        index_elements=[LoginOtp.user_id],
+        set_={"code_hash": stmt.excluded.code_hash, "expires_at": stmt.excluded.expires_at,
+              "attempts": 0, "created_at": func.now()},
+    )
+    await db.execute(stmt)
 
-    # Step 8 will stop here and email a code first. For now: issue the token.
+    await send_email(   # before commit: if this fails, the new code is never saved
+        user.personal_email,
+        "Your Snip sign-in code",
+        f"Your Snip sign-in code is {code}.\n\nIt expires in {settings.otp_minutes} minutes.\n"
+        "If you didn't just try to sign in, someone knows your password: change it.",
+        f"<p>Your Snip sign-in code is</p><p style='font-size:28px;font-weight:700;letter-spacing:4px'>{code}</p>"
+        f"<p>It expires in {settings.otp_minutes} minutes. If you didn't just try to sign in, "
+        "someone knows your password: change it.</p>",
+    )
+    await db.commit()
+
+    return LoginChallengeOut(
+        challenge=create_challenge(user.id),
+        sent_to=mask_email(user.personal_email),
+        expires_in=settings.otp_minutes * 60,
+        resend_in=settings.otp_resend_seconds,
+    )
+
+
+async def start_session(db: DB, user: User) -> TokenOut:
+    """What Step 6's login did at the end, now only reached after a correct code."""
     jti = new_jti()
     token, expires = create_access_token(
         user_id=user.id, tenant_id=str(user.company.tenant_id), role=user.role.name, jti=jti
@@ -37,8 +74,59 @@ async def login(body: LoginIn, db: DB):
     db.add(UserSession(user_id=user.id, jti=jti, expires_at=expires))
     user.last_login_at = datetime.now(timezone.utc)
     await db.commit()
+    return TokenOut(access_token=token, expires_in=settings.access_token_minutes * 60)
 
-    return TokenOut(access_token=token, expires_in=int((expires - datetime.now(timezone.utc)).total_seconds()))
+
+@router.post("/login", response_model=LoginChallengeOut)
+async def login(body: LoginIn, db: DB):
+    user = await db.scalar(select(User).where(func.lower(User.company_email) == body.email.lower()))
+    ok = await verify_password_or_dummy(body.password, user.password_hash if user else None)
+    if not user or not ok:
+        raise BAD_LOGIN
+    if user.disabled_at is not None:
+        raise DISABLED
+    return await send_login_code(db, user, enforce_cooldown=False)  # the password was just proven
+
+
+@router.post("/login/resend", response_model=LoginChallengeOut)
+async def resend_login_code(body: ChallengeIn, db: DB):
+    user_id = read_challenge(body.challenge)
+    user = await db.get(User, user_id) if user_id else None
+    if user is None:
+        raise BAD_CHALLENGE
+    if user.disabled_at is not None:
+        raise DISABLED
+    return await send_login_code(db, user, enforce_cooldown=True)
+
+
+@router.post("/login/verify", response_model=TokenOut)
+async def verify_login_code(body: VerifyIn, db: DB):
+    user_id = read_challenge(body.challenge)
+    if user_id is None:
+        raise BAD_CHALLENGE
+
+    # FOR UPDATE: lock the row so two guesses at the same moment can't both use attempt #4.
+    otp = await db.scalar(select(LoginOtp).where(LoginOtp.user_id == user_id).with_for_update())
+    if otp is None:  # already used, locked out, or never sent
+        raise BAD_CHALLENGE
+    if otp.expires_at <= datetime.now(timezone.utc):
+        raise AppError(400, "OTP_EXPIRED", "That code has expired. Send a new one.")
+
+    if not otp_matches(user_id, body.code, otp.code_hash):
+        otp.attempts += 1
+        left = settings.otp_max_attempts - otp.attempts
+        if left <= 0:
+            await db.delete(otp)
+            await db.commit()
+            raise AppError(429, "OTP_LOCKED", "Too many wrong codes. Sign in again.")
+        await db.commit()
+        raise AppError(400, "OTP_INVALID", f"That code isn't right. {left} attempt{'s' if left != 1 else ''} left.")
+
+    await db.delete(otp)  # a code works once
+    user = await db.scalar(select(User).options(joinedload(User.company)).where(User.id == user_id))
+    if user is None or user.disabled_at is not None:
+        raise DISABLED
+    return await start_session(db, user)
 
 
 @router.get("/me", response_model=MeOut)

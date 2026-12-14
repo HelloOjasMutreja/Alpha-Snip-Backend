@@ -90,3 +90,17 @@ class MeOut(BaseModel):
     workspace: str
     tenant_id: uuid.UUID
     last_login_at: datetime | None
+
+class LoginChallengeOut(BaseModel):
+    challenge: str
+    sent_to: str      # masked, e.g. p•••@gmail.com
+    expires_in: int   # seconds until the code expires
+    resend_in: int    # seconds until another code may be requested
+
+
+class ChallengeIn(BaseModel):
+    challenge: str = Field(max_length=1000)
+
+
+class VerifyIn(ChallengeIn):
+    code: str = Field(pattern=r"^\d{6}$")
