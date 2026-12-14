@@ -1,5 +1,5 @@
 import re
-
+import uuid
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 PERSONAL_DOMAINS = {"gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "icloud.com", "proton.me"}
@@ -24,10 +24,16 @@ def password_problems(password: str, *, name: str, email: str) -> list[str]:
 
 class WorkspaceCreate(BaseModel):
     full_name: str = Field(min_length=2, max_length=100)
+    username: str = Field(min_length=3, max_length=50, pattern=r"^[A-Za-z0-9._-]+$")
     email: EmailStr
     workspace_name: str = Field(min_length=2, max_length=120)
     password: str = Field(max_length=128)
     accept_terms: bool
+
+    @field_validator("username")
+    @classmethod
+    def lower_username(cls, v: str) -> str:
+        return v.lower()
 
     @field_validator("email")
     @classmethod
@@ -52,9 +58,10 @@ class WorkspaceCreate(BaseModel):
 
 
 class WorkspaceOut(BaseModel):
-    company_id: int
+    tenant_id: uuid.UUID
     company_name: str
     email_domain: str
     admin_id: int
+    admin_username: str
     admin_email: str
     admin_status: str

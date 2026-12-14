@@ -1,11 +1,11 @@
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, MetaData, String, Text, func, text
+from sqlalchemy import BigInteger, DateTime, ForeignKey, MetaData, String, Text, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
-# Predictable constraint names, so Alembic can find and drop them later.
 NAMING = {
     "ix": "ix_%(column_0_label)s",
     "uq": "uq_%(table_name)s_%(column_0_name)s",
@@ -17,7 +17,6 @@ NAMING = {
 
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING)
-    # Every Mapped[datetime] becomes TIMESTAMPTZ automatically.
     type_annotation_map = {datetime: DateTime(timezone=True)}
 
 
@@ -28,7 +27,9 @@ class CreatedAt:
 class Company(CreatedAt, Base):
     __tablename__ = "companies"
 
-    id: Mapped[int] = mapped_column(primary_key=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # Public ID: safe to put in tokens and URLs, unlike the guessable 1, 2, 3...
+    tenant_id: Mapped[uuid.UUID] = mapped_column(unique=True, server_default=text("gen_random_uuid()"))
     name: Mapped[str] = mapped_column(String(120), unique=True)
     email_domain: Mapped[str] = mapped_column(String(253), unique=True)
 
@@ -36,7 +37,7 @@ class Company(CreatedAt, Base):
 
 
 class Role(Base):
-    __tablename__ = "roles"
+    __tablename__ = "roles"  # admin, maintainer, user, viewer
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(20), unique=True)
@@ -45,24 +46,26 @@ class Role(Base):
 class User(CreatedAt, Base):
     __tablename__ = "users"
 
-    id: Mapped[int] = mapped_column(primary_key=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     company_id: Mapped[int] = mapped_column(
-        ForeignKey("companies.id", ondelete="RESTRICT"), index=True
+        BigInteger, ForeignKey("companies.id", ondelete="RESTRICT"), index=True
     )
     role_id: Mapped[int] = mapped_column(ForeignKey("roles.id", ondelete="RESTRICT"))
     full_name: Mapped[str] = mapped_column(String(100))
-    email: Mapped[str] = mapped_column(String(254), unique=True)
-    password_hash: Mapped[str] = mapped_column(String(255))
+    username: Mapped[str] = mapped_column(String(50), unique=True)
+    personal_email: Mapped[str] = mapped_column(String(254), unique=True)  # codes and links go here
+    company_email: Mapped[str | None] = mapped_column(String(254), unique=True)  # set on activation
+    password_hash: Mapped[str | None] = mapped_column(String(255))  # set on activation
 
-    email_verified_at: Mapped[datetime | None]
-    must_change_password: Mapped[bool] = mapped_column(server_default=text("false"))
-    temp_password_expires_at: Mapped[datetime | None]
-    totp_secret: Mapped[str | None] = mapped_column(String(64))
+    invited_by_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    activated_at: Mapped[datetime | None]
     last_login_at: Mapped[datetime | None]
 
     disabled_at: Mapped[datetime | None]
     disabled_by_id: Mapped[int | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL")
+        BigInteger, ForeignKey("users.id", ondelete="SET NULL")
     )
     disabled_reason: Mapped[str | None] = mapped_column(Text)
 
@@ -71,37 +74,32 @@ class User(CreatedAt, Base):
 
     @property
     def status(self) -> str:
-        """Worked out from other fields, never stored."""
         if self.disabled_at:
             return "disabled"
-        if self.must_change_password:
-            expires = self.temp_password_expires_at
-            if expires and expires < datetime.now(timezone.utc):
-                return "temp_password_expired"
-            return "waiting_first_sign_in"
+        if self.activated_at is None:
+            return "invited"
         return "active"
 
 
 class LoginOtp(CreatedAt, Base):
     __tablename__ = "login_otps"
 
-    id: Mapped[int] = mapped_column(primary_key=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     user_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), unique=True
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), unique=True
     )
-    purpose: Mapped[str] = mapped_column(String(20))  # "verify_email" or "login"
     code_hash: Mapped[str] = mapped_column(String(64))
     attempts: Mapped[int] = mapped_column(server_default=text("0"))
     expires_at: Mapped[datetime]
 
 
-class PasswordResetToken(CreatedAt, Base):
-    __tablename__ = "password_reset_tokens"
+class MagicLink(CreatedAt, Base):
+    __tablename__ = "magic_links"
+    __table_args__ = (UniqueConstraint("user_id", "purpose"),)  # one live link per purpose
 
-    id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), unique=True
-    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"))
+    purpose: Mapped[str] = mapped_column(String(10))  # "invite" or "reset"
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     expires_at: Mapped[datetime]
 
@@ -109,9 +107,9 @@ class PasswordResetToken(CreatedAt, Base):
 class UserSession(CreatedAt, Base):
     __tablename__ = "sessions"
 
-    id: Mapped[int] = mapped_column(primary_key=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     user_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
     jti: Mapped[str] = mapped_column(String(64), unique=True)
     expires_at: Mapped[datetime]
@@ -122,13 +120,13 @@ class UserSession(CreatedAt, Base):
 class AuditLog(CreatedAt, Base):
     __tablename__ = "audit_logs"
 
-    id: Mapped[int] = mapped_column(primary_key=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     company_id: Mapped[int] = mapped_column(
-        ForeignKey("companies.id", ondelete="RESTRICT"), index=True
+        BigInteger, ForeignKey("companies.id", ondelete="RESTRICT"), index=True
     )
-    actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    actor_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     target_user_id: Mapped[int | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL")
+        BigInteger, ForeignKey("users.id", ondelete="SET NULL")
     )
-    action: Mapped[str] = mapped_column(String(50))  # e.g. "user.disabled"
+    action: Mapped[str] = mapped_column(String(50))
     details: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
